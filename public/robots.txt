@@ -5,5 +5,5 @@ Disallow: /cron.php
 Disallow: /config.php
 Disallow: /install.sql
 
-# После публикации добавьте абсолютный адрес карты сайта:
-# Sitemap: https://ВАШ-ДОМЕН/sitemap.xml
+
+# Sitemap: https://ДОМЕН/sitemap.xml

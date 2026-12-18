@@ -8,9 +8,10 @@ if (isset($_SESSION['admin_logged']) && $_SESSION['admin_logged'] === true) {
 }
 
 // Обработка входа
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['login'])) {
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['login']) && verifyCSRFToken($_POST['csrf_token'] ?? '')) {
     $password = $_POST['password'] ?? '';
     if ($password === 'admin123') {
+        session_regenerate_id(true);
         $_SESSION['admin_logged'] = true;
         $admin_logged = true;
         header("Location: admin.php");
@@ -32,7 +33,10 @@ $action = $_GET['action'] ?? 'list';
 $message = '';
 $error = '';
 
-if ($admin_logged) {
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && !verifyCSRFToken($_POST['csrf_token'] ?? '')) {
+    $error = 'Срок действия формы истёк. Обновите страницу и повторите действие.';
+}
+if ($admin_logged && !($error && $_SERVER['REQUEST_METHOD'] === 'POST')) {
     // Добавление мероприятия
     if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['add_event'])) {
         $title = trim($_POST['title']);
@@ -131,132 +135,23 @@ if ($admin_logged) {
 <!DOCTYPE html>
 <html lang="ru">
 <head>
-    <meta charset="UTF-8">\n    <meta name="viewport" content="width=device-width, initial-scale=1.0">\n    <meta name="robots" content="noindex, nofollow">
+    <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="robots" content="noindex, nofollow">
     <title>Админ-панель управления мероприятиями</title>
-    <link rel="stylesheet" href="style.css">
-    <style>
-        .admin-nav {
-            background: #2c3e50;
-            padding: 15px;
-            margin-bottom: 20px;
-            border-radius: 10px;
-            display: flex;
-            gap: 15px;
-            flex-wrap: wrap;
-            align-items: center;
-        }
-        .admin-nav a {
-            color: white;
-            text-decoration: none;
-            padding: 8px 16px;
-            background: #34495e;
-            border-radius: 6px;
-            transition: 0.3s;
-        }
-        .admin-nav a:hover, .admin-nav a.active {
-            background: #3498db;
-        }
-        .event-table {
-            width: 100%;
-            border-collapse: collapse;
-            margin-top: 20px;
-        }
-        .event-table th, .event-table td {
-            border: 1px solid #ddd;
-            padding: 12px;
-            text-align: left;
-        }
-        .event-table th {
-            background: #34495e;
-            color: white;
-        }
-        .event-table tr:hover {
-            background: #f5f5f5;
-        }
-        .btn-small {
-            padding: 4px 10px;
-            font-size: 0.85rem;
-            margin: 0 2px;
-            display: inline-block;
-            text-decoration: none;
-            border-radius: 4px;
-        }
-        .btn-edit {
-            background: #f39c12;
-            color: white;
-        }
-        .btn-delete {
-            background: #e74c3c;
-            color: white;
-        }
-        .form-group {
-            margin-bottom: 15px;
-        }
-        .form-group label {
-            display: block;
-            margin-bottom: 5px;
-            font-weight: bold;
-        }
-        .form-group input, .form-group textarea, .form-group select {
-            width: 100%;
-            padding: 8px;
-            border: 1px solid #ddd;
-            border-radius: 4px;
-        }
-        .pagination {
-            margin-top: 20px;
-            display: flex;
-            gap: 10px;
-            justify-content: center;
-        }
-        .pagination a {
-            padding: 6px 12px;
-            background: #ecf0f1;
-            text-decoration: none;
-            border-radius: 4px;
-        }
-        .stats-badge {
-            background: #27ae60;
-            color: white;
-            padding: 2px 8px;
-            border-radius: 12px;
-            font-size: 0.8rem;
-        }
-        .login-container {
-            max-width: 400px;
-            margin: 50px auto;
-            padding: 30px;
-            background: white;
-            border-radius: 16px;
-            box-shadow: 0 4px 20px rgba(0,0,0,0.1);
-            text-align: center;
-        }
-        .login-container h2 {
-            margin-bottom: 20px;
-            color: #2c3e50;
-        }
-        .login-container .btn {
-            width: 100%;
-            margin-top: 10px;
-        }
-        .back-to-site {
-            margin-top: 20px;
-            display: inline-block;
-            background: #95a5a6;
-        }
-    </style>
+    <link rel="stylesheet" href="style.min.css">
 </head>
 <body>
     <div class="container">
         <?php if (!$admin_logged): ?>
             <!-- Форма входа - ПОЛЬЗОВАТЕЛЬ НЕ АВТОРИЗОВАН -->
             <div class="login-container">
-                <h2>🔐 Вход в административную панель</h2>
+                <h2> Вход в административную панель</h2>
                 <?php if (isset($error)): ?>
                     <div class="error"><?= htmlspecialchars($error) ?></div>
                 <?php endif; ?>
                 <form method="POST">
+ <input type="hidden" name="csrf_token" value="<?= htmlspecialchars(generateCSRFToken(), ENT_QUOTES, 'UTF-8') ?>">
                     <input type="hidden" name="login" value="1">
                     <div class="form-group">
                         <label>Пароль администратора:</label>
@@ -264,16 +159,16 @@ if ($admin_logged) {
                     </div>
                     <button type="submit" class="btn">Войти</button>
                 </form>
-                <a href="index.php" class="btn back-to-site" style="display: inline-block; text-align: center; margin-top: 15px;">🏠 Вернуться на главную страницу</a>
+                <a href="index.php" class="btn back-to-site" style="display: inline-block; text-align: center; margin-top: 15px;"> Вернуться на главную страницу</a>
             </div>
         <?php else: ?>
             <!-- Админ-панель - ПОЛЬЗОВАТЕЛЬ АВТОРИЗОВАН -->
             <div class="admin-nav">
-                <a href="?action=list" class="<?= $action === 'list' ? 'active' : '' ?>">📋 Список мероприятий</a>
-                <a href="?action=add" class="<?= $action === 'add' ? 'active' : '' ?>">➕ Добавить мероприятие</a>
-                <a href="admin_stats.php">📊 Статистика</a>
-                <a href="index.php" style="background: #27ae60;">🏠 На главную (на сайт)</a>
-                <a href="?logout=1" style="background: #c0392b; margin-left: auto;">🚪 Выйти</a>
+                <a href="?action=list" class="<?= $action === 'list' ? 'active' : '' ?>"> Список мероприятий</a>
+                <a href="?action=add" class="<?= $action === 'add' ? 'active' : '' ?>"> Добавить мероприятие</a>
+                <a href="admin_stats.php"> Статистика</a>
+                <a href="index.php" style="background: #27ae60;"> На главную (на сайт)</a>
+                <a href="?logout=1" style="background: #c0392b; margin-left: auto;"> Выйти</a>
             </div>
 
             <?php if ($message): ?>
@@ -285,8 +180,9 @@ if ($admin_logged) {
 
             <?php if ($action === 'add' || $edit_event): ?>
                 <!-- Форма добавления/редактирования -->
-                <h2><?= $edit_event ? '✏️ Редактирование мероприятия' : '➕ Новое мероприятие' ?></h2>
-                <form method="POST" style="max-width: 600px; margin-top: 20px;">
+                <h2><?= $edit_event ? ' Редактирование мероприятия' : ' Новое мероприятие' ?></h2>
+                <form method="POST" class="admin-form" style="max-width: 600px; margin-top: 20px;">
+ <input type="hidden" name="csrf_token" value="<?= htmlspecialchars(generateCSRFToken(), ENT_QUOTES, 'UTF-8') ?>">
                     <?php if ($edit_event): ?>
                         <input type="hidden" name="edit_event" value="1">
                         <input type="hidden" name="id" value="<?= $edit_event['id'] ?>">
@@ -346,7 +242,7 @@ if ($admin_logged) {
                 </form>
             <?php else: ?>
                 <!-- Список мероприятий -->
-                <h2>📅 Управление мероприятиями</h2>
+                <h2> Управление мероприятиями</h2>
                 <div style="margin: 15px 0;">
                     <strong>Всего мероприятий: <?= $total ?></strong>
                 </div>
@@ -380,9 +276,9 @@ if ($admin_logged) {
                             <td><span class="stats-badge"><?= $event['reg_count'] ?></span></td>
                             <td><?= $available ?></td>
                             <td>
-                                <a href="?action=edit&edit_id=<?= $event['id'] ?>" class="btn-small btn-edit">✏️ Ред.</a>
-                                <a href="?delete_id=<?= $event['id'] ?>" class="btn-small btn-delete" onclick="return confirm('Удалить мероприятие? Все регистрации будут удалены!')">🗑️ Удалить</a>
-                                <a href="index.php?id=<?= $event['id'] ?>" target="_blank" class="btn-small" style="background: #3498db;">👁️ Смотреть</a>
+                                <a href="?action=edit&edit_id=<?= $event['id'] ?>" class="btn-small btn-edit"> Ред.</a>
+                                <a href="?delete_id=<?= $event['id'] ?>" class="btn-small btn-delete" onclick="return confirm('Удалить мероприятие? Все регистрации будут удалены!')"> Удалить</a>
+                                <a href="index.php?id=<?= $event['id'] ?>" target="_blank" class="btn-small" style="background: #3498db;"> Смотреть</a>
                             </td>
                         </tr>
                         <?php endforeach; ?>

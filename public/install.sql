@@ -54,3 +54,12 @@ INSERT INTO events (title, description, event_date, event_time, location, max_ca
 ('Концерт рок-группы', 'Выступление известной группы с мировым туром', CURDATE() + INTERVAL 5 DAY, '19:00:00', 'ДК "Мир"', 100, 'концерт', 'https://via.placeholder.com/300x200?text=Concert'),
 ('Лекция по ИИ', 'Современные подходы к нейросетям и машинному обучению', CURDATE() + INTERVAL 10 DAY, '15:00:00', 'Библиотека им. Ленина', 30, 'лекция', 'https://via.placeholder.com/300x200?text=AI'),
 ('Мастер-класс по кулинарии', 'Приготовим настоящую итальянскую пиццу', CURDATE() + INTERVAL 2 DAY, '12:00:00', 'Кулинарная студия "Вкус"', 15, 'мастер-класс', 'https://via.placeholder.com/300x200?text=Cooking');
+
+-- Таблица для A/B-тестирования title/description
+CREATE TABLE ab_stats (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    variant CHAR(1) NOT NULL,
+    page VARCHAR(255),
+    clicked TINYINT DEFAULT 0,
+    shown_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);

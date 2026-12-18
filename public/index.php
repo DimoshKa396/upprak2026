@@ -1,4 +1,6 @@
 <?php
+$secureCookie = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off');
+session_set_cookie_params(['lifetime'=>0,'path'=>'/','secure'=>$secureCookie,'httponly'=>true,'samesite'=>'Lax']);
 session_start();
 $isHttps = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') || (($_SERVER['SERVER_PORT'] ?? null) == 443);
 $siteBase = rtrim(($isHttps ? 'https://' : 'http://') . ($_SERVER['HTTP_HOST'] ?? 'localhost'), '/');
@@ -22,10 +24,14 @@ define('DB_PASS', '');
 define('ADMIN_EMAIL', 'dimoshkast@gmail.com');
 
 try {
-    $pdo = new PDO("mysql:host=".DB_HOST.";dbname=".DB_NAME.";charset=utf8", DB_USER, DB_PASS);
+    $pdo = new PDO("mysql:host=".DB_HOST.";dbname=".DB_NAME.";charset=utf8mb4", DB_USER, DB_PASS);
     $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+    $pdo->setAttribute(PDO::ATTR_EMULATE_PREPARES, false);
+    $pdo->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_ASSOC);
 } catch(PDOException $e) {
-    die("Ошибка БД: ".$e->getMessage());
+    error_log($e->getMessage());
+    http_response_code(500);
+    die("Не удалось подключиться к базе данных. Попробуйте позже.");
 }
 
 // Функции
@@ -49,11 +55,13 @@ function sendEmail($to, $subject, $message) {
     return mail($to, $subject, $message, $headers);
 }
 
+$csrfToken = generateCSRFToken();
+
 // Обработка AJAX подписки
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_SERVER['HTTP_X_REQUESTED_WITH']) && strtolower($_SERVER['HTTP_X_REQUESTED_WITH']) == 'xmlhttprequest') {
     $name = trim($_POST['name'] ?? '');
     $email = trim($_POST['email'] ?? '');
-    if ($name && filter_var($email, FILTER_VALIDATE_EMAIL)) {
+    if (verifyCSRFToken($_POST['csrf_token'] ?? '') && $name && filter_var($email, FILTER_VALIDATE_EMAIL)) {
         try {
             $stmt = $pdo->prepare("INSERT INTO subscribers (name, email) VALUES (?,?) ON DUPLICATE KEY UPDATE name=?");
             $stmt->execute([$name, $email, $name]);
@@ -102,7 +110,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['register'])) {
             sendEmail($email, $subj, $msg);
             $message = "Регистрация успешна! Письмо отправлено на $email.";
         } catch(Exception $e) {
-            $pdo->rollBack();
+            if ($pdo->inTransaction()) $pdo->rollBack();
             $error = $e->getMessage();
         }
     }
@@ -129,12 +137,20 @@ if (isset($_GET['id'])) {
         <meta charset="UTF-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0">
         <?php
-        $detailTitle = $event ? seoText($event['title']) . ' — календарь мероприятий' : 'Мероприятие не найдено';
-        $detailDescription = $event ? seoCut(seoText($event['description'] ?: ($event['title'] . '. Дата: ' . $event['event_date'] . '. Место: ' . $event['location'])), 155) : 'Запрошенное мероприятие не найдено.';
-        $detailCanonical = $siteBase . $scriptPath . '?id=' . (int)$event_id;
+        $detailTitle = $event
+            ? seoCut(seoText($event['title']), 35) . ' — ' . date('d.m.Y', strtotime($event['event_date'])) . ' | Регистрация онлайн'
+            : 'Мероприятие не найдено — Календарь мероприятий';
+        $detailDescription = $event
+            ? seoCut(seoText($event['title'] . ' — ' . $event['event_date'] . ', ' . $event['location'] . '. Регистрация онлайн на календаре мероприятий.'), 155)
+            : 'Запрошенное мероприятие не найдено.';
+        $detailKeywords = $event
+            ? seoText($event['title']) . ', ' . seoText($event['type']) . ', ' . seoText($event['location']) . ', регистрация, афиша, календарь мероприятий'
+            : 'мероприятие, календарь мероприятий';
+        $detailCanonical = $siteBase . rtrim(str_replace('\\', '/', dirname($scriptPath)), '/') . '/event/' . (int)$event_id . '/';
         ?>
         <title><?=htmlspecialchars($detailTitle, ENT_QUOTES, 'UTF-8')?></title>
         <meta name="description" content="<?=htmlspecialchars($detailDescription, ENT_QUOTES, 'UTF-8')?>">
+        <meta name="keywords" content="<?=htmlspecialchars($detailKeywords, ENT_QUOTES, 'UTF-8')?>">
         <meta name="robots" content="<?= $event ? 'index,follow' : 'noindex,follow' ?>">
         <link rel="canonical" href="<?=htmlspecialchars($detailCanonical, ENT_QUOTES, 'UTF-8')?>">
         <meta property="og:type" content="event">
@@ -145,29 +161,37 @@ if (isset($_GET['id'])) {
         <?php if ($event): ?>
         <script type="application/ld+json"><?=json_encode([
             '@context'=>'https://schema.org','@type'=>'Event',
-            'name'=>seoText($event['title']),
+           'name'=>seoText($event['title']),
             'description'=>seoText($event['description']),
             'startDate'=>date('c', strtotime($event['event_date'].' '.($event['event_time'] ?: '00:00:00'))),
             'eventStatus'=>'https://schema.org/EventScheduled',
             'eventAttendanceMode'=>'https://schema.org/OfflineEventAttendanceMode',
             'location'=>['@type'=>'Place','name'=>seoText($event['location'])],
+            'image'=> $event['image_url'] ?: null,
+            'offers'=>[
+                '@type'=>'Offer',
+                'price'=>'0',
+                'priceCurrency'=>'RUB',
+                'availability'=> $isFull ? 'https://schema.org/SoldOut' : 'https://schema.org/InStock',
+                'url'=>$detailCanonical
+            ],
             'url'=>$detailCanonical
         ], JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES|JSON_HEX_TAG|JSON_HEX_AMP)?></script>
         <?php endif; ?>
-        <link rel="stylesheet" href="style.css">
+        <link rel="stylesheet" href="style.min.css">
     </head>
     <body>
         <header>
     <div>
-        <p class="site-brand">📅 Календарь мероприятий</p>
+        <a class="site-brand" href="index.php">Календарь мероприятий</a>
     </div>
     <div class="header-buttons">
-        <a href="admin.php" class="admin-login-btn">🔐 Админ-панель</a>
+        <a href="admin.php" class="admin-login-btn">Вход для администратора</a>
     </div>
 </header>
     <div class="container">
         <nav class="breadcrumbs" aria-label="Хлебные крошки"><a href="index.php">Главная</a><span aria-hidden="true">›</span><span><?=htmlspecialchars($event['title'] ?? 'Мероприятие', ENT_QUOTES, 'UTF-8')?></span></nav>
-        <a href="admin.php" style="float: right; background: #667eea; color: white; padding: 8px 16px; border-radius: 8px; text-decoration: none;">🔐 Админ-панель</a>
+        <a href="admin.php" style="float: right; background: #667eea; color: white; padding: 8px 16px; border-radius: 8px; text-decoration: none;">Административная панель</a>
         <div style="clear: both;"></div>
         <?php if($event): ?>
         <div class="event-detail">
@@ -176,7 +200,11 @@ if (isset($_GET['id'])) {
             <p><strong>Место:</strong> <?=htmlspecialchars($event['location'])?></p>
             <p><strong>Тип:</strong> <?=htmlspecialchars($event['type'])?></p>
             <p><strong>Свободно мест:</strong> <?=$available?> из <?=$event['max_capacity']?></p>
-            <div><strong>Описание:</strong><br><?=nl2br(htmlspecialchars($event['description']))?></div>
+            <?php
+            $descriptionHtml = nl2br(htmlspecialchars($event['description']));
+            $descriptionHtml = preg_replace('/\b(концерт|лекция|мастер-класс|регистрация|бесплатно)\b/iu', '<strong>$1</strong>', $descriptionHtml);
+            ?>
+            <section class="event-description" aria-labelledby="description-title"><h2 id="description-title">Описание мероприятия</h2><div><?=$descriptionHtml?></div></section>
 
             <?php if($expired): ?><p class="error">Мероприятие прошло, регистрация закрыта.</p>
             <?php elseif($isFull): ?><p class="error">Все места заняты.</p>
@@ -185,14 +213,14 @@ if (isset($_GET['id'])) {
                     <input type="hidden" name="register" value="1">
                     <input type="hidden" name="event_id" value="<?=$event_id?>">
                     <input type="hidden" name="csrf_token" value="<?=$csrfToken?>">
-                    <h3>Регистрация</h3>
+                    <h2>Регистрация на мероприятие</h2>
                     <?php if($message): ?><p class="success"><?=htmlspecialchars($message)?></p><?php endif; ?>
                     <?php if($error): ?><p class="error"><?=htmlspecialchars($error)?></p><?php endif; ?>
-                    <input type="text" name="name" placeholder="Имя" required>
-                    <input type="email" name="email" placeholder="Email" required>
-                    <input type="text" name="phone" placeholder="Телефон">
+                    <label class="visually-hidden" for="subscriberName">Ваше имя</label><input id="subscriberName" type="text" name="name" placeholder="Имя" autocomplete="name" required>
+                    <label class="visually-hidden" for="subscriberEmail">Электронная почта</label><input id="subscriberEmail" type="email" name="email" placeholder="Электронная почта" autocomplete="email" required>
+                    <label class="visually-hidden" for="registrationPhone">Телефон</label><input id="registrationPhone" type="tel" name="phone" placeholder="Телефон" autocomplete="tel">
                     <div>Капча: <?=$captchaQuestion?></div>
-                    <input type="text" name="captcha" placeholder="Ответ" required>
+                    <label class="visually-hidden" for="captchaAnswer">Ответ на проверочный вопрос</label><input id="captchaAnswer" type="text" name="captcha" placeholder="Ответ" inputmode="numeric" required>
                     <button type="submit" class="btn">Записаться</button>
                 </form>
             <?php endif; ?>
@@ -222,7 +250,7 @@ $eventsMonth = $stmt->fetchAll(PDO::FETCH_ASSOC);
 $eventsByDay = [];
 foreach($eventsMonth as $ev) { $day = (int)date('j',strtotime($ev['event_date'])); $eventsByDay[$day][] = $ev; }
 
-$stmtNear = $pdo->prepare("SELECT id, title, event_date, location, type, max_capacity, (SELECT COUNT(*) FROM registrations WHERE events.id=registrations.event_id) as reg FROM events WHERE event_date >= CURDATE() ORDER BY event_date LIMIT 6");
+$stmtNear = $pdo->prepare("SELECT id, title, event_date, location, type, max_capacity, image_url, (SELECT COUNT(*) FROM registrations WHERE events.id=registrations.event_id) as reg FROM events WHERE event_date >= CURDATE() ORDER BY event_date LIMIT 6");
 $stmtNear->execute();
 $upcoming = $stmtNear->fetchAll();
 ?>
@@ -232,12 +260,16 @@ $upcoming = $stmtNear->fetchAll();
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <?php
-    $homeTitle = 'Календарь мероприятий — расписание событий';
-    $homeDescription = 'Календарь мероприятий: просматривайте предстоящие события, узнавайте даты и места проведения и регистрируйтесь онлайн.';
-    $homeCanonical = $siteBase . $scriptPath . '?year=' . (int)$year . '&month=' . (int)$month;
+    $homeTitle = 'Календарь мероприятий ' . (int)$year . ' — афиша и онлайн-регистрация';
+$homeDescription = 'Актуальная афиша мероприятий на ' . (int)$year . ' год: даты, время, места проведения и свободные места. Выберите событие и зарегистрируйтесь онлайн.';
+$homeKeywords = 'календарь мероприятий, календарь мероприятий ' . (int)$year . ', афиша событий, расписание мероприятий, концерты, лекции, мастер-классы, регистрация онлайн';
+$homeCanonical = $siteBase . $scriptPath . '?year=' . (int)$year . '&month=' . (int)$month;
     ?>
     <title><?=htmlspecialchars($homeTitle, ENT_QUOTES, 'UTF-8')?></title>
     <meta name="description" content="<?=htmlspecialchars($homeDescription, ENT_QUOTES, 'UTF-8')?>">
+    <meta name="keywords" content="<?=htmlspecialchars($homeKeywords, ENT_QUOTES, 'UTF-8')?>">
+<meta property="og:image" content="<?=$siteBase?>/og-cover.jpg">
+<meta name="twitter:card" content="summary">
     <meta name="robots" content="index,follow">
     <link rel="canonical" href="<?=htmlspecialchars($homeCanonical, ENT_QUOTES, 'UTF-8')?>">
     <meta property="og:type" content="website">
@@ -250,42 +282,23 @@ $upcoming = $stmtNear->fetchAll();
         'name'=>'Календарь мероприятий','url'=>$siteUrl,
         'description'=>$homeDescription,'inLanguage'=>'ru'
     ], JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES|JSON_HEX_TAG|JSON_HEX_AMP)?></script>
-    <link rel="stylesheet" href="style.css">
-    <style>
-        .header-buttons {
-            display: flex;
-            gap: 15px;
-            align-items: center;
-        }
-        .admin-login-btn {
-            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-            color: white;
-            padding: 10px 24px;
-            border-radius: 30px;
-            text-decoration: none;
-            font-weight: bold;
-            transition: transform 0.2s;
-            display: inline-block;
-        }
-        .admin-login-btn:hover {
-            transform: translateY(-2px);
-            box-shadow: 0 4px 12px rgba(102,126,234,0.4);
-        }
-    </style>
+    <link rel="stylesheet" href="style.min.css">
 </head>
 <body>
 <div class="container">
     <header>
         <div>
-            <h1>📅 Календарь мероприятий</h1>
+            <h1>Календарь мероприятий — афиша событий</h1>
             <p style="color: #718096; margin-top: 5px;">Выбирайте события и регистрируйтесь!</p>
         </div>
         <div class="header-buttons">
             <!-- ВСЕГДА показываем кнопку входа в админку -->
-            <a href="admin.php" class="admin-login-btn">🔐 Вход для администратора</a>
+            <a href="admin.php" class="admin-login-btn">Вход для администратора</a>
         </div>
     </header>
 
+    <section class="calendar-section" aria-labelledby="calendar-title">
+    <h2 id="calendar-title">Календарь событий на выбранный месяц</h2>
     <div class="month-nav">
         <?php
         $prevM = $month-1; $prevY = $year;
@@ -293,9 +306,9 @@ $upcoming = $stmtNear->fetchAll();
         $nextM = $month+1; $nextY = $year;
         if($nextM>12){ $nextM=1; $nextY++; }
         ?>
-        <a href="?year=<?=$prevY?>&month=<?=$prevM?>">← <?=date('F Y', mktime(0,0,0,$prevM,1,$prevY))?></a>
-        <span class="current"><?=date('F Y', mktime(0,0,0,$month,1,$year))?></span>
-        <a href="?year=<?=$nextY?>&month=<?=$nextM?>"><?=date('F Y', mktime(0,0,0,$nextM,1,$nextY))?> →</a>
+        <a href="?year=<?=$prevY?>&month=<?=$prevM?>">← <?=date('m.Y', mktime(0,0,0,$prevM,1,$prevY))?></a>
+        <span class="current"><?=date('m.Y', mktime(0,0,0,$month,1,$year))?></span>
+        <a href="?year=<?=$nextY?>&month=<?=$nextM?>"><?=date('m.Y', mktime(0,0,0,$nextM,1,$nextY))?> →</a>
     </div>
 
     <table class="calendar">
@@ -327,6 +340,7 @@ $upcoming = $stmtNear->fetchAll();
         </tbody>
     </table>
 
+    </section>\n
     <section aria-labelledby="upcoming-title">
     <h2 id="upcoming-title">Ближайшие мероприятия</h2>
     <div class="event-filters" role="search" aria-label="Поиск мероприятий">
@@ -342,12 +356,22 @@ $upcoming = $stmtNear->fetchAll();
     <div class="cards-container">
         <?php foreach($upcoming as $ev): $free = $ev['max_capacity'] - $ev['reg']; ?>
         <article class="event-card" data-search="<?=htmlspecialchars(seoLower($ev['title'].' '.$ev['location']), ENT_QUOTES, 'UTF-8')?>" data-type="<?=htmlspecialchars(seoLower($ev['type']), ENT_QUOTES, 'UTF-8')?>">
-            <h3><?=htmlspecialchars($ev['title'])?></h3>
-            <p><strong>Дата:</strong> <?=date('d.m.Y', strtotime($ev['event_date']))?></p>
+    <?php if (!empty($ev['image_url'])): ?>
+        <img src="<?=htmlspecialchars($ev['image_url'])?>" alt="<?=htmlspecialchars($ev['title'].' — '.$ev['type'].' в '.$ev['location'])?>" class="event-image" loading="lazy">
+    <?php endif; ?>
+    <h3>
+        <?=htmlspecialchars($ev['title'])?>
+        <?php if ($free > 0): ?>
+            <span class="badge-free">Есть места</span>
+        <?php else: ?>
+            <span class="badge-free badge-hot">Мест нет</span>
+        <?php endif; ?>
+    </h3>
+    <p><strong>Дата:</strong> <?=date('d.m.Y', strtotime($ev['event_date']))?></p>
             <p><strong>Место:</strong> <?=htmlspecialchars($ev['location'])?></p>
             <p><strong>Тип:</strong> <?=htmlspecialchars($ev['type'])?></p>
             <p><strong>Свободно:</strong> <?=$free?> из <?=$ev['max_capacity']?></p>
-            <a href="?id=<?=$ev['id']?>" class="btn">Подробнее →</a>
+            <a href="event/<?=$ev['id']?>/" class="btn">Подробнее →</a>
         </article>
         <?php endforeach; ?>
         <?php if (empty($upcoming)): ?><p class="empty-events">Пока нет предстоящих мероприятий.</p><?php endif; ?>
@@ -355,49 +379,17 @@ $upcoming = $stmtNear->fetchAll();
     </section>
 
     <div class="subscribe-section">
-        <h3>📧 Подписка на анонсы</h3>
-        <form id="subscribeForm" style="display: flex; gap: 10px; flex-wrap: wrap; justify-content: center;">
-            <input type="text" name="name" placeholder="Имя" required>
-            <input type="email" name="email" placeholder="Email" required>
+        <h3>Подписка на анонсы</h3>
+        <form id="subscribeForm" class="subscribe-form" aria-label="Подписка на анонсы мероприятий">
+            <input type="hidden" name="csrf_token" value="<?=htmlspecialchars($csrfToken, ENT_QUOTES, 'UTF-8')?>">
+            <label class="visually-hidden" for="subscriberName">Ваше имя</label><input id="subscriberName" type="text" name="name" placeholder="Имя" autocomplete="name" required>
+            <label class="visually-hidden" for="subscriberEmail">Электронная почта</label><input id="subscriberEmail" type="email" name="email" placeholder="Электронная почта" autocomplete="email" required>
             <button type="submit" class="btn">Подписаться</button>
         </form>
-        <div id="subMsg" style="margin-top: 10px;"></div>
+        <div id="subMsg" class="subscribe-message" role="status" aria-live="polite"></div>
     </div>
 </div>
 
-<script>
-(() => {
-    const search = document.getElementById('eventSearch');
-    const type = document.getElementById('eventType');
-    const cards = Array.from(document.querySelectorAll('.event-card'));
-    const applyFilters = () => {
-        const query = (search?.value || '').trim().toLocaleLowerCase('ru');
-        const selectedType = type?.value || '';
-        cards.forEach(card => {
-            const matchesText = (card.dataset.search || '').includes(query);
-            const matchesType = !selectedType || card.dataset.type === selectedType;
-            card.hidden = !(matchesText && matchesType);
-        });
-    };
-    search?.addEventListener('input', applyFilters);
-    type?.addEventListener('change', applyFilters);
-})();
-</script>
-<script>
-document.getElementById('subscribeForm')?.addEventListener('submit', async function(e) {
-    e.preventDefault();
-    let formData = new FormData(this);
-    let response = await fetch('index.php', { method: 'POST', headers: {'X-Requested-With': 'XMLHttpRequest'}, body: formData });
-    let result = await response.json();
-    let msgDiv = document.getElementById('subMsg');
-    if(result.success) { 
-        msgDiv.innerHTML = '<div style="color: #27ae60; background: white; padding: 10px; border-radius: 8px;">✓ '+result.message+'</div>'; 
-        this.reset();
-        setTimeout(() => msgDiv.innerHTML = '', 3000);
-    } else { 
-        msgDiv.innerHTML = '<div style="color: #e74c3c; background: white; padding: 10px; border-radius: 8px;">✗ '+result.message+'</div>';
-    }
-});
-</script>
+<script src="app.min.js" defer></script>
 </body>
 </html>

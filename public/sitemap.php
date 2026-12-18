@@ -1,5 +1,5 @@
 <?php
-// Динамическая XML-карта сайта: главная страница и страницы мероприятий.
+// Динамическая XML-карта сайта
 header('Content-Type: application/xml; charset=utf-8');
 header('X-Robots-Tag: noindex');
 
@@ -29,7 +29,7 @@ $escape = static function ($value) {
 $items = [];
 $items[] = '<url><loc>' . $escape($indexUrl) . '</loc><changefreq>daily</changefreq><priority>1.0</priority></url>';
 foreach ($events as $event) {
-    $loc = $indexUrl . '?id=' . (int)$event['id'];
+    $loc = rtrim(dirname($indexUrl), '/') . '/event/' . (int)$event['id'] . '/';
     $lastmod = '';
     if (!empty($event['updated_at'])) {
         $lastmod = '<lastmod>' . $escape(date('c', strtotime($event['updated_at']))) . '</lastmod>';
